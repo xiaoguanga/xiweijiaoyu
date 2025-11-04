@@ -1,0 +1,286 @@
+// ==UserScript==
+// @name         Beeline-AI自动刷课增强版
+// @namespace    https://github.com/poi-yee/51xinweiauto
+// @version      0.5.0
+// @description  适配Beeline-AI：自动视频静音、进度检测、真实点击下一章、防检测鼠标模拟、自动答题
+// @author       PoiYee,Code-dogcreatior, 优化：豆包
+// @match        *://*.beeline-ai.com/student/*
+// @grant        none
+// @run-at       document-end
+// @license      GPL License
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // 1. 创建可拖动控制面板（优化样式与交互）
+    var controlPanel = document.createElement('div');
+    controlPanel.innerHTML = `
+        <div id="controlPanel" style="position: fixed; z-index: 9999; background: #fff; border: 1px solid #ccc; border-radius: 8px; padding: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
+            <div style="margin-bottom: 8px; font-weight: bold; color: #333;">Beeline自动刷课控制</div>
+            <div style="margin: 6px 0;">
+                <label><input type="checkbox" id="autoClickAndMoveSwitch"> 自动下一章+鼠标模拟</label>
+            </div>
+            <div style="margin: 6px 0;">
+                <label><input type="checkbox" id="autoMuteSwitch" checked> 自动静音视频（默认开）</label>
+            </div>
+            <div style="margin: 6px 0;">
+                <label><input type="checkbox" id="autoAnswerSwitch"> 自动答题（作业页生效）</label>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(controlPanel);
+    var controlPanelElement = document.getElementById('controlPanel');
+
+    // 2. 控制面板拖动功能（限制窗口内移动，优化体验）
+    var isDragging = false;
+    var offsetX, offsetY;
+    controlPanelElement.addEventListener('mousedown', function(event) {
+        isDragging = true;
+        offsetX = event.clientX - controlPanelElement.offsetLeft;
+        offsetY = event.clientY - controlPanelElement.offsetTop;
+        controlPanelElement.style.cursor = 'move';
+    });
+    document.addEventListener('mousemove', function(event) {
+        if (isDragging) {
+            var x = event.clientX - offsetX;
+            var y = event.clientY - offsetY;
+            // 限制面板不超出浏览器窗口
+            x = Math.max(0, Math.min(x, window.innerWidth - controlPanelElement.offsetWidth));
+            y = Math.max(0, Math.min(y, window.innerHeight - controlPanelElement.offsetHeight));
+            controlPanelElement.style.left = x + 'px';
+            controlPanelElement.style.top = y + 'px';
+        }
+    });
+    document.addEventListener('mouseup', function() {
+        if (isDragging) {
+            isDragging = false;
+            controlPanelElement.style.cursor = 'default';
+        }
+    });
+
+    // 3. 控制面板默认位置（右下角，加载后定位）
+    window.addEventListener('load', function() {
+        var windowHeight = window.innerHeight;
+        var windowWidth = window.innerWidth;
+        controlPanelElement.style.left = windowWidth - controlPanelElement.offsetWidth - 20 + 'px';
+        controlPanelElement.style.top = windowHeight - controlPanelElement.offsetHeight - 20 + 'px';
+    });
+
+    // 4. 开关状态持久化（本地存储，刷新不丢失）
+    var autoClickAndMoveEnabled = localStorage.getItem('autoClickAndMoveEnabled') === 'true';
+    var autoMuteEnabled = localStorage.getItem('autoMuteEnabled') === 'true' || true; // 静音默认开启
+    var autoAnswerEnabled = localStorage.getItem('autoAnswerEnabled') === 'true';
+    // 初始化开关状态
+    document.getElementById('autoClickAndMoveSwitch').checked = autoClickAndMoveEnabled;
+    document.getElementById('autoMuteSwitch').checked = autoMuteEnabled;
+    document.getElementById('autoAnswerSwitch').checked = autoAnswerEnabled;
+
+    // 监听开关变化，保存状态并触发对应功能
+    document.getElementById('autoClickAndMoveSwitch').addEventListener('change', function() {
+        autoClickAndMoveEnabled = this.checked;
+        localStorage.setItem('autoClickAndMoveEnabled', autoClickAndMoveEnabled);
+        if (autoClickAndMoveEnabled) checkVideoProgress(); // 开启后立即检测视频
+    });
+    document.getElementById('autoMuteSwitch').addEventListener('change', function() {
+        autoMuteEnabled = this.checked;
+        localStorage.setItem('autoMuteEnabled', autoMuteEnabled);
+        if (autoMuteEnabled) muteVideo(); // 开启后立即静音
+    });
+    document.getElementById('autoAnswerSwitch').addEventListener('change', function() {
+        autoAnswerEnabled = this.checked;
+        localStorage.setItem('autoAnswerEnabled', autoAnswerEnabled);
+    });
+
+    // ------------------------------ 核心刷课功能（Beeline适配优化） ------------------------------
+    // 5. 防检测工具函数（随机延迟+鼠标模拟）
+    // 随机延迟：1-3秒（避免操作规律被检测）
+    function randomDelay() {
+        return new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 2000) + 1000));
+    }
+    // 随机鼠标移动（模拟人工操作）
+    function simulateRandomMouseMove() {
+        if (!autoClickAndMoveEnabled) return;
+        var x = Math.floor(Math.random() * (window.innerWidth - 100)) + 50;
+        var y = Math.floor(Math.random() * (window.innerHeight - 100)) + 50;
+        var moveEvent = new MouseEvent('mousemove', {
+            clientX: x,
+            clientY: y,
+            bubbles: true
+        });
+        document.dispatchEvent(moveEvent);
+        console.log('[防检测] 鼠标模拟移动到：', x, y);
+    }
+    // 30-60秒随机执行一次鼠标模拟
+    setInterval(simulateRandomMouseMove, Math.floor(Math.random() * 30000) + 30000);
+
+    // 6. 自动静音视频（兼容Beeline播放器）
+    function muteVideo() {
+        if (!autoMuteEnabled) return;
+        // 方案1：直接操作video元素（Beeline视频大概率用原生video标签）
+        var videoElement = document.querySelector('video');
+        if (videoElement && !videoElement.muted) {
+            videoElement.muted = true;
+            console.log('[静音] 已静音视频（原生video标签）');
+            return;
+        }
+        // 方案2：兼容vjs播放器（备用）
+        var muteButton = document.querySelector('.vjs-mute-control');
+        if (muteButton && muteButton.getAttribute('title') === '静音') {
+            muteButton.click();
+            console.log('[静音] 已静音视频（vjs播放器）');
+        }
+    }
+
+    // 7. 视频进度检测（优化触发条件，避免漏判）
+    function checkVideoProgress() {
+        if (!autoClickAndMoveEnabled) return;
+
+        // 查找视频元素，未找到则10秒后重试
+        var videoElement = document.querySelector('video');
+        if (!videoElement) {
+            console.log('[视频检测] 未找到视频元素，10秒后重试');
+            setTimeout(checkVideoProgress, 10000);
+            return;
+        }
+
+        // 监听视频进度变化（timeupdate事件：播放位置变化时触发）
+        videoElement.addEventListener('timeupdate', async function() {
+            var duration = videoElement.duration; // 视频总时长
+            var currentTime = videoElement.currentTime; // 当前播放时间
+            var progress = (currentTime / duration) * 100; // 播放进度（百分比）
+
+            // 触发下一章的条件（满足任一即可）：
+            // 1. 进度≥98%且视频暂停（正常播放完成）；2. 接近视频结尾（避免未暂停的情况）
+            if ((progress >= 98 && videoElement.paused) || (currentTime >= duration - 1)) {
+                console.log(`[视频完成] 进度：${progress.toFixed(1)}%，准备点击下一章`);
+                await randomDelay(); // 随机延迟1-3秒，防检测
+                clickNextChapter(); // 点击下一章
+                simulateRandomMouseMove(); // 模拟鼠标移动
+                setTimeout(muteVideo, 2000); // 新视频加载后静音
+            }
+        });
+
+        // 初始静音（视频加载后立即静音）
+        muteVideo();
+        console.log('[视频检测] 已启动，等待视频播放完成');
+    }
+
+    // 8. 精准点击下一章（Beeline专属适配：遍历+真实点击）
+    function clickNextChapter() {
+        // 方案1：Beeline专属——遍历所有.left元素，精准匹配"观看下一章节"文字
+        var leftElements = document.querySelectorAll('.left');
+        var targetBtn = null;
+        for (var i = 0; i < leftElements.length; i++) {
+            // trim()去除空格，避免文字前后空格导致匹配失败
+            if (leftElements[i].textContent.trim() === '观看下一章节') {
+                targetBtn = leftElements[i];
+                break;
+            }
+        }
+
+        if (targetBtn) {
+            // 模拟真实鼠标点击（比直接click()更有效，触发平台事件逻辑）
+            var realClickEvent = new MouseEvent('click', {
+                bubbles: true,    // 事件冒泡（平台可能依赖冒泡触发后续跳转）
+                cancelable: true, // 符合浏览器原生点击行为
+                view: window
+            });
+            targetBtn.dispatchEvent(realClickEvent);
+            console.log('[下一章] ✅ 成功点击Beeline"观看下一章节"按钮');
+            return;
+        }
+
+        // 备用方案（兼容其他场景，防止特殊情况）
+        // 方案2：匹配"下一课""下一个"等文字按钮
+        var textBtn = Array.from(document.querySelectorAll('button')).find(btn =>
+            btn.textContent.includes('下一课') || btn.textContent.includes('下一个')
+        );
+        if (textBtn) {
+            textBtn.click();
+            console.log('[下一章] ✅ 点击备用按钮（文字匹配）');
+            return;
+        }
+
+        // 未找到按钮时重试
+        console.log('[下一章] ❌ 未找到目标按钮，5秒后重试');
+        setTimeout(clickNextChapter, 5000);
+    }
+
+    // ------------------------------ 自动答题功能（保留原逻辑，作业页生效） ------------------------------
+    // 单选题/判断题按钮选择器
+    var singleChoiceSelectors = {
+        'A': "label:nth-child(1) > span.el-radio__input > span",
+        'B': "label:nth-child(2) > span.el-radio__input > span",
+        'C': "label:nth-child(3) > span.el-radio__input > span",
+        'D': "label:nth-child(4) > span.el-radio__input > span",
+        'T': "label:nth-child(1) > span.el-radio__input > span",
+        'F': "label:nth-child(2) > span.el-radio__input > span"
+    };
+    // 多选题按钮选择器
+    var multiChoiceSelectors = {
+        'A': "label:nth-child(1) > span.el-checkbox__input > span",
+        'B': "label:nth-child(2) > span.el-checkbox__input > span",
+        'C': "label:nth-child(3) > span.el-checkbox__input > span",
+        'D': "label:nth-child(4) > span.el-checkbox__input > span"
+    };
+    // 下一题按钮选择器
+    var nextQuestionSelector = "#app > section > main > div > div > div.loading-container > div.content-area > div.content > div.toggle-box > button:nth-child(2)";
+
+    // 模拟答题点击（带随机延迟）
+    async function simulateAnswerClick(selector) {
+        await randomDelay();
+        var btn = document.querySelector(selector);
+        if (btn) {
+            btn.click();
+            console.log('[自动答题] 点击选项：', selector);
+        } else {
+            console.log('[自动答题] 未找到选项按钮：', selector);
+        }
+    }
+
+    // 自动答题主逻辑（监听作业接口）
+    async function autoAnswer(homeworkData) {
+        if (!autoAnswerEnabled) return;
+        await randomDelay();
+        for (const topic of homeworkData.homeworkTopicList) {
+            // 根据题型选择对应按钮选择器
+            var selectors = topic.topicType === 'duoxuan' ? multiChoiceSelectors : singleChoiceSelectors;
+            // 筛选正确答案
+            var correctAnswers = topic.topicQuestionCoreDtoList.filter(q => q.isAnswer);
+            // 点击所有正确答案
+            for (const answer of correctAnswers) {
+                var btnSelector = selectors[answer.index];
+                if (btnSelector) await simulateAnswerClick(btnSelector);
+            }
+            // 点击下一题
+            await simulateAnswerClick(nextQuestionSelector);
+        }
+    }
+
+    // 监听作业接口请求（加载答题功能）
+    window.addEventListener('load', function() {
+        console.log('[Beeline自动刷课] 脚本已加载完成');
+        // 启动视频检测（默认触发一次）
+        checkVideoProgress();
+
+        // 拦截XHR请求，监听作业详情接口
+        var originalOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function() {
+            this.addEventListener('load', async function() {
+                if (this.responseURL && this.responseURL.includes('/api/learning-service/admin/studentLearning/getHomeworkPaperDetail/')) {
+                    try {
+                        var resData = JSON.parse(this.responseText);
+                        if (resData && resData.code === 200 && resData.data) {
+                            console.log('[自动答题] 检测到作业，开始自动答题');
+                            await autoAnswer(resData.data);
+                        }
+                    } catch (e) {
+                        console.error('[自动答题] 解析失败：', e);
+                    }
+                }
+            });
+            originalOpen.apply(this, arguments);
+        };
+    });
+})();
